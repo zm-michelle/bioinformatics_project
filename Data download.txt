@@ -1,12 +1,10 @@
 Data download
 You will need a gitbash terminal if you do not have one or don't know how to get to one; I did it in VS code. 
 
-I will attach the data files into the repository but if you what the full copy: 
-
 
 Go into VS code 
 Open up the data retravel file given in the repository.
-Go to the upper left corner next to run should be 3 dots or something that says terminal. 
+Go to the upper left corner next to run should be 3 dots that says terminal. 
 Run the terminal and in the + drop down click git bash run the code in there you will be given the full data file. 
 
 
