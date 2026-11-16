@@ -1,0 +1,25 @@
+Data download
+You will need a gitbash terminal if you do not have one or don't know how to get to one; I did it in VS code. 
+
+I will attach the data files into the repository but if you what the full copy: 
+
+
+Go into VS code 
+Open up the data retravel file given in the repository.
+Go to the upper left corner next to run should be 3 dots or something that says terminal. 
+Run the terminal and in the + drop down click git bash run the code in there you will be given the full data file. 
+
+
+Data explanation:
+The tables are Clinical matrix and the TCCA-BRCA.star_counts.
+The clinical matrix carries all of the data for the where the samples come from and the patient information. 
+The counts have the barcode_samples as a header and the first column is the gene names. The numbers within are the counts.
+
+After the data clean up you should have 2 tables:
+One with the counts with the barcodes replaced with sample_ID, and the numbers converted to int. The sample_ID is the first row and the 1st column is the Ensembl_ID (gene names).
+
+The second table has 3 columns the sample_ID _PATIENT sample_type_id and the PAM_50 condition. In sample_type_ID 1 will be the tumor sample and 11 the normal sample. 
+
+The key was replaced with sample_ID due to the barcodes being incomplete for clinical, 1 sample had both a vial A and vial B in count and I could not determine which vial was being referenced so I have assumed vial A. 
+
+You will get 4 files, 1 with the counts untouched, one with the counts through median-of-ratio size factors and log normalized, another with the clinical data 
