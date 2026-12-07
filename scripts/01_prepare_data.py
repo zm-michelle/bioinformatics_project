@@ -1,17 +1,85 @@
 import pandas as pd
 import numpy as np
-from pydeseq2.dds import DeseqDataSet
+
+
+def to_integer_counts(log_counts):
+    "The counts file stores log2(count + 1), so undo the log and convert counts to int"
+
+    return np.round(2 ** log_counts - 1).astype(np.int64)
+
+
+def parse_barcodes(barcodes):
+    "Split TCGA barcodes like TCGA-BH-A0BD-01A into patient, sample type and vial"
+
+    barcodes = pd.Index([str(barcode) for barcode in barcodes])
+    parts = barcodes.str.split("-")
+
+    table = pd.DataFrame(index=barcodes)
+    table["patient"] = parts.str[:3].str.join("-")
+    table["type_code"] = parts.str[3].str[:2]
+    table["vial"] = parts.str[3].str[2:]
+    table["sample_id"] = table["patient"] + "-" + table["type_code"]
+    return table
+
+
+def size_factors(counts):
+    "Median-of-ratios size factors (same as DESeq2), counts are genes x samples"
+
+    # Geometric mean of each gene, using only genes with no zeros
+    expressed = counts.loc[(counts > 0).all(axis=1)]
+    log_counts = np.log(expressed)
+    log_geo_means = log_counts.mean(axis=1)
+
+    # Each sample's size factor is its median ratio to the geometric means
+    return np.exp(log_counts.sub(log_geo_means, axis=0).median(axis=0))
+
+
+def select_samples(meta, clinical):
+    "Keep female tumor (01) and normal (11) samples that are in clinical, one vial per sample"
+    # NOTE: See ReadME for female only preprocessing reason 
+    selected = meta[meta["type_code"].isin(["01", "11"])]
+    selected = selected[selected["sample_id"].isin(clinical.index)]
+
+    #keeps female samples only
+    gender = clinical["gender"].reindex(selected["sample_id"]).values
+    selected = selected[gender == "FEMALE"]
+
+    # keeps the first vial when a sample was sequenced more than once
+    selected = selected.sort_values("vial")
+    selected = selected[~selected["sample_id"].duplicated()]
+    return selected.loc[meta.index.intersection(selected.index, sort=False)]
+
+
+def annotate_samples(selected, clinical):
+    "Add PAM50 subtype and whether the patient has bothtumor and normal sample"
+
+    annotated = selected.copy()
+
+    # PAM50 is only called on tumors, so normals get their own label
+    pam50 = clinical["PAM50Call_RNAseq"].reindex(annotated["sample_id"]).values
+    annotated["pam50"] = np.where(annotated["type_code"] == "11", "NormalTissue", pam50)
+
+    #paired = the patient has both a 01 and an 11 sample
+    types_per_patient = annotated.groupby("patient")["type_code"].agg(set)
+    annotated["paired"] = annotated["patient"].map(
+        lambda patient: {"01", "11"}.issubset(types_per_patient[patient])
+    )
+    return annotated
 
 
 def prepare_data(counts_path, clinical_path):
     """Load raw counts and clinical data, return cleaned tables."""
 
     #Read file and separate by tab
-    Counts_int = pd.read_csv(counts_path, sep="\t", index_col=0).astype(int)
+    Counts_log = pd.read_csv(counts_path, sep="\t", index_col=0)
     #convert counts to int
+    Counts_int = to_integer_counts(Counts_log)
 
     #Read file and separate by tab
     Clinical = pd.read_csv(clinical_path, sep="\t")
+
+    #keeps female patients only, male breast cancer is too rare to compare
+    Clinical = Clinical[Clinical["gender"] == "FEMALE"].copy()
 
     #keeps patient duplicates
     doubles = Clinical[Clinical["_PATIENT"].duplicated(keep=False)].copy()
@@ -25,11 +93,9 @@ def prepare_data(counts_path, clinical_path):
     )
 
     # Parse the count-table headers into patient + sample-type keys
-    count_keys = set()
-    for barcode in Counts_int.columns:
-        parts = str(barcode).split("-")
-        if len(parts) >= 4 and parts[3][:2] in ("01", "11"):
-            count_keys.add(("-".join(parts[:3]), int(parts[3][:2])))
+    barcodes = parse_barcodes(Counts_int.columns)
+    barcodes = barcodes[barcodes["type_code"].isin(["01", "11"])]
+    count_keys = set(zip(barcodes["patient"], barcodes["type_code"].astype(int)))
 
     # Keep the full Clinical rows that have counts
     matched = paired.loc[
@@ -117,40 +183,15 @@ def prepare_data(counts_path, clinical_path):
     counts_filtered = counts_224.loc[counts_224.sum(axis=1) > 0]
     print(counts_filtered.shape)
     print(counts_224.shape)
+ 
+    #Eestimate size factors on the genes that have at least one read
+    sample_size_factors = size_factors(counts_filtered)
 
-    #Make a seprate file for the medain-of-ratios and size factors and log normalize
-    # PyDESeq2 expects samples as rows, genes as columns 
-    counts_for_pydeseq2 = counts_filtered.T.copy()
-
-    # Align metadata rows with the count-table samples
-    metadata = clinical_224.copy()
-    if "sampleID" in metadata.columns:
-        metadata = metadata.set_index("sampleID")
-    metadata = metadata.loc[counts_for_pydeseq2.index].copy()
-
-    # Set up the paired-sample design
-    metadata = metadata.rename(columns={"_PATIENT": "patient_id"})
-    metadata["condition"] = metadata["sample_type_id"].map({
-        1: "Tumor",
-        11: "Normal"
-    })
-
-    dds = DeseqDataSet(
-        counts=counts_for_pydeseq2,
-        metadata=metadata,
-        design="~ patient_id + condition",
-        size_factors_fit_type="ratio"
-    )
-
-    # Estimate size factors
-    dds.fit_size_factors(fit_type="ratio")
-    size_factors = dds.obs["size_factors"]
-
-    # Make separate tables; counts_224 stays unchanged
-    Count_size = counts_224.div(size_factors.reindex(counts_224.columns), axis="columns")
+ 
+    Count_size = counts_224.div(sample_size_factors.reindex(counts_224.columns), axis="columns")
     Count_size_log = np.log2(Count_size + 1)
 
-    # Save all three tables, including the gene IDs in the index
+    
     counts_224.to_csv("counts_raw.csv", index_label="Ensembl_ID")
     Count_size.to_csv("counts_size_factor_normalized.csv", index_label="Ensembl_ID")
     Count_size_log.to_csv("counts_size_factor_log2.csv", index_label="Ensembl_ID")
